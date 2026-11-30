@@ -541,6 +541,24 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
+  it('keeps the click offset of a label that widens after it is picked, off a link it did not test', async () => {
+    await page.setContent(`<input type="checkbox" style="display:none" id="c"><label for="c" id="l"
+      style="display:block;position:relative;width:300px;height:40px">Agree<a href="#went"
+      style="position:absolute;left:280px;top:0;width:40px;height:40px"></a></label>`);
+    await page.evaluate(() => {
+      const label = document.getElementById('l') as HTMLLabelElement;
+      label.checkVisibility = (options) => {
+        setTimeout(() => {
+          label.style.width = '600px';
+        }, 0);
+        return Element.prototype.checkVisibility.call(label, options);
+      };
+    });
+    expect(await perform(await targetOf(kind, '#c'), { kind: 'check' })).toBeUndefined();
+    expect(await page.isChecked('#c')).toBe(true);
+    expect(page.url()).not.toContain('#went');
+  });
+
   it('checks through a label at the viewport when no observer reports and the page clock is paused', async () => {
     await page.clock.install();
     await page.setContent('<input type="checkbox" style="display:none" id="c"><label for="c" style="display:block;height:2000px">Agree</label>');

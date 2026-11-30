@@ -103,26 +103,35 @@ const UNRENDERED = 'the control and its labels are not visible';
 
 /**
  * Where to click a stand-in label, in its frame's own pixels: `offset` from
- * the top-left corner of the box its client rects span, `span` that box's
- * size, and `border` its border widths as Playwright reads them.
+ * the top-left corner of the box its client rects span, and `border` its
+ * border widths as Playwright reads them.
  */
 interface StandIn {
   label: HTMLLabelElement;
   offset: { x: number; y: number };
-  span: { width: number; height: number };
   border: { left: number; top: number };
 }
 
 /** A stand-in's placement, read out of the page apart from its label handle. */
 type Placement = Omit<StandIn, 'label'>;
 
+/** Runs in the page: the size of the box a label's client rects span, as Playwright measures the label. */
+function spanOf(label: HTMLLabelElement): { width: number; height: number } {
+  const rects = [label.getBoundingClientRect(), ...label.getClientRects()];
+  const width = Math.max(...rects.map((rect) => rect.right)) - Math.min(...rects.map((rect) => rect.left));
+  const height = Math.max(...rects.map((rect) => rect.bottom)) - Math.min(...rects.map((rect) => rect.top));
+  return { width, height };
+}
+
 /**
  * The `position` Playwright clicks a stand-in label at. Playwright adds it and
  * the border to the label's box in the page, which a scaled ancestor frame
- * stretches, so the offset is scaled from the frame's pixels to that box.
+ * stretches, so the offset is scaled from the frame's pixels to that box. Both
+ * boxes are read now, so a label that reflowed since it was picked is not
+ * taken for a scaled one.
  */
-async function positionOf(label: ElementHandle<HTMLLabelElement>, { offset, span, border }: Placement): Promise<{ x: number; y: number }> {
-  const drawn = await label.boundingBox();
+async function positionOf(label: ElementHandle<HTMLLabelElement>, { offset, border }: Placement): Promise<{ x: number; y: number }> {
+  const [drawn, span] = await Promise.all([label.boundingBox(), label.evaluate(spanOf)]);
   const scaleX = drawn === null || span.width <= 0 ? 1 : drawn.width / span.width;
   const scaleY = drawn === null || span.height <= 0 ? 1 : drawn.height / span.height;
   return { x: offset.x * scaleX - border.left, y: offset.y * scaleY - border.top };
@@ -162,12 +171,10 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
   const standIn = (label: HTMLLabelElement, x: number, y: number): StandIn => {
     const rects = [label.getBoundingClientRect(), ...label.getClientRects()];
     const [left, top] = [Math.min(...rects.map((rect) => rect.left)), Math.min(...rects.map((rect) => rect.top))];
-    const [right, bottom] = [Math.max(...rects.map((rect) => rect.right)), Math.max(...rects.map((rect) => rect.bottom))];
     const { borderLeftWidth, borderTopWidth } = getComputedStyle(label);
     return {
       label,
       offset: { x: x - left, y: y - top },
-      span: { width: right - left, height: bottom - top },
       border: { left: Number.parseInt(borderLeftWidth, 10), top: Number.parseInt(borderTopWidth, 10) },
     };
   };
@@ -266,7 +273,7 @@ async function clickControl(
             ? await target.locator.evaluateHandle(pickStandIn, UNRENDERED, { timeout: remaining() })
             : await target.element.evaluateHandle(pickStandIn, UNRENDERED);
         try {
-          const placement = await handle.evaluate((read) => (read === null ? undefined : { offset: read.offset, span: read.span, border: read.border }));
+          const placement = await handle.evaluate((read) => (read === null ? undefined : { offset: read.offset, border: read.border }));
           const picked = await handle.evaluateHandle((read) => read?.label);
           const label = picked.asElement() ?? undefined;
           if (label === undefined || placement === undefined) void picked.dispose().catch(() => undefined);
