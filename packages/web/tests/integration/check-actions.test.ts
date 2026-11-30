@@ -442,7 +442,22 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     [
       'a Tailwind sr-only checkbox through an inline label that starts at the end of a line',
       `<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
-        <div style="width:120px">aaaaaaaaaaaa <label><input type="checkbox" class="sr-only" id="c"> Agree to terms</label></div>`,
+        <div style="width:120px;font:16px monospace">aaaaaaaaaaaaa<label><input type="checkbox" class="sr-only" id="c"><wbr>Agree</label></div>`,
+    ],
+    [
+      "a boxless checkbox through a fixed label outside its parent's overflow box",
+      `<div style="overflow:hidden;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label for="c"
+        style="position:fixed;left:300px;top:200px">Agree</label></div>`,
+    ],
+    [
+      "a boxless checkbox through an absolute label outside a static parent's overflow box",
+      `<div style="overflow:auto;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label for="c"
+        style="position:absolute;left:300px;top:200px">Agree</label></div>`,
+    ],
+    [
+      'a boxless checkbox through a label in an overflow box a transform scales',
+      `<div style="transform:scale(2);transform-origin:0 0"><div style="overflow:hidden;width:200px"><input type="checkbox"
+        style="display:none" id="c"><label for="c" style="display:inline-block;margin-left:130px">Agree</label></div></div>`,
     ],
   ])('checks and taps %s, at a point a click can reach', async (_, markup) => {
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
@@ -475,12 +490,12 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
   });
 
   it.each([
-    ['in a page zoomed to 2', 'zoom:2', 'width:1px;height:1px'],
-    ['in a page scaled by 2', 'transform:scale(2);transform-origin:0 0', 'width:1px;height:1px'],
-  ])('checks and taps a visually hidden checkbox %s through its label', async (_, page_, size) => {
+    ['in a page zoomed to 2', 'zoom:2'],
+    ['in a page scaled by 2', 'transform:scale(2);transform-origin:0 0'],
+  ])('checks and taps a visually hidden checkbox %s through its label', async (_, style) => {
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
-      await page.setContent(`<div style="${page_}"><label style="display:inline-flex;gap:8px"><input type="checkbox" id="c"
-        style="position:absolute;${size};margin:-1px;overflow:hidden;clip:rect(0,0,0,0)"><span>Agree</span></label></div>`);
+      await page.setContent(`<div style="${style}"><label style="display:inline-flex;gap:8px"><input type="checkbox" id="c"
+        style="position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)"><span>Agree</span></label></div>`);
       expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
       expect(await page.isChecked('#c')).toBe(true);
     }

@@ -138,7 +138,8 @@ function pickStandIn(node: Element, unrendered: string): StandIn | null {
   const topmost = (x: number, y: number): Element | undefined => root.elementsFromPoint(x, y).find(ours);
   const accepts = (label: HTMLLabelElement, hit: Element): boolean => label.contains(hit) && !label.contains(hit.closest(INTERACTIVE));
   const standIn = (label: HTMLLabelElement, x: number, y: number): StandIn => {
-    const { left, top } = label.getBoundingClientRect();
+    const rects = [label.getBoundingClientRect(), ...label.getClientRects()];
+    const [left, top] = [Math.min(...rects.map((rect) => rect.left)), Math.min(...rects.map((rect) => rect.top))];
     const { borderLeftWidth, borderTopWidth } = getComputedStyle(label);
     return { label, position: { x: x - left - Number.parseFloat(borderLeftWidth), y: y - top - Number.parseFloat(borderTopWidth) } };
   };
@@ -165,16 +166,30 @@ function pickStandIn(node: Element, unrendered: string): StandIn | null {
     const owner = element.getRootNode();
     return parent ?? (owner instanceof ShadowRoot ? owner.host : null);
   };
+  const holdsFixed = (style: CSSStyleDeclaration): boolean =>
+    [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter, style.contain].some((value) => value !== 'none')
+    || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
+  const ratio = (drawn: number, laid: number): number => (laid > 0 ? drawn / laid : 1);
   const reachable = (label: HTMLLabelElement): DOMRect => {
     const { body, documentElement, scrollingElement } = label.ownerDocument;
     const viewport = scrollingElement ?? documentElement;
     let view = new DOMRect(0, 0, viewport.clientWidth, viewport.clientHeight);
+    let { position } = getComputedStyle(label);
     for (let element = parentOf(label); element !== null && element !== body && element !== documentElement; element = parentOf(element)) {
-      const { overflowX, overflowY } = getComputedStyle(element);
+      const style = getComputedStyle(element);
+      if (position === 'fixed' ? !holdsFixed(style) : position === 'absolute' && style.position === 'static' && !holdsFixed(style)) continue;
+      position = style.position;
       const outer = element.getBoundingClientRect();
-      const inner = new DOMRect(outer.left + element.clientLeft, outer.top + element.clientTop, element.clientWidth, element.clientHeight);
-      if (overflowX !== 'visible') view = overlap(view, new DOMRect(inner.x, view.y, inner.width, view.height));
-      if (overflowY !== 'visible') view = overlap(view, new DOMRect(view.x, inner.y, view.width, inner.height));
+      const [scaleX, scaleY] =
+        element instanceof HTMLElement ? [ratio(outer.width, element.offsetWidth), ratio(outer.height, element.offsetHeight)] : [1, 1];
+      const inner = new DOMRect(
+        outer.left + element.clientLeft * scaleX,
+        outer.top + element.clientTop * scaleY,
+        element.clientWidth * scaleX,
+        element.clientHeight * scaleY,
+      );
+      if (style.overflowX !== 'visible') view = overlap(view, new DOMRect(inner.x, view.y, inner.width, view.height));
+      if (style.overflowY !== 'visible') view = overlap(view, new DOMRect(view.x, inner.y, view.width, inner.height));
     }
     return view;
   };
@@ -211,7 +226,7 @@ async function clickControl(
   const { signal, ...click } = options;
   const deadline = new Deadline(options.timeout);
   const remaining = (): number => Math.max(1, deadline.remaining());
-  let standIn: { label: ElementHandle<HTMLLabelElement>; position: { x: number; y: number } } | undefined;
+  let standIn: { label: ElementHandle<HTMLLabelElement>; position: StandIn['position'] } | undefined;
   let firstRead = true;
   await pollCondition({
     deadline,
