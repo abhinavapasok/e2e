@@ -424,6 +424,34 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
+  it.each([
+    [
+      'a boxless checkbox through a label taller than the viewport',
+      '<input type="checkbox" style="display:none" id="c"><label for="c" style="display:block;height:2000px">Agree</label>',
+    ],
+    [
+      'a boxless checkbox through a label taller than its scroll box',
+      `<div style="height:200px;overflow:auto"><input type="checkbox" style="display:none" id="c"><label for="c"
+        style="display:block;height:600px">Agree</label></div>`,
+    ],
+    [
+      'a Tailwind sr-only checkbox through a label taller than the viewport',
+      `<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <label style="display:block;height:2000px"><input type="checkbox" class="sr-only" id="c">Agree</label>`,
+    ],
+    [
+      'a Tailwind sr-only checkbox through an inline label that starts at the end of a line',
+      `<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <div style="width:120px">aaaaaaaaaaaa <label><input type="checkbox" class="sr-only" id="c"> Agree to terms</label></div>`,
+    ],
+  ])('checks and taps %s, at a point a click can reach', async (_, markup) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(markup);
+      expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
   it('checks a visible one-pixel checkbox whose only label is hidden as itself', async () => {
     await page.setContent(`
       <label for="c" style="display:none">C</label>

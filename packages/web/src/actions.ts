@@ -114,7 +114,8 @@ interface StandIn {
  * and `sr-only` clips it, so Playwright refuses the input (`<span> intercepts
  * pointer events`, `element is not visible`) though a user's click reaches it
  * through the label. The point is the control's centre when it falls inside
- * the label, else the centre of the label's first line, and it is the point
+ * the label, else the centre of the part of the label's first line a click
+ * can reach, past the viewport and any box that clips it, and it is the point
  * hit-tested here: a label with a link or other control there is never
  * chosen. The choice reads the control and its labels only, past anything
  * else on top (a loading mask, a modal), which Playwright's checks on the
@@ -155,10 +156,38 @@ function pickStandIn(node: Element, unrendered: string): StandIn | null {
   }
   const shown = labels.filter((label) => hasBox(label.getBoundingClientRect()) && label.checkVisibility({ visibilityProperty: true }));
   if (shown.length === 0) throw new Error(unrendered);
+  const overlap = (a: DOMRect, b: DOMRect): DOMRect => {
+    const [left, top] = [Math.max(a.left, b.left), Math.max(a.top, b.top)];
+    return new DOMRect(left, top, Math.max(0, Math.min(a.right, b.right) - left), Math.max(0, Math.min(a.bottom, b.bottom) - top));
+  };
+  const parentOf = (element: Element): Element | null => {
+    const parent = element.assignedSlot ?? element.parentElement;
+    const owner = element.getRootNode();
+    return parent ?? (owner instanceof ShadowRoot ? owner.host : null);
+  };
+  const reachable = (label: HTMLLabelElement): DOMRect => {
+    const { body, documentElement, scrollingElement } = label.ownerDocument;
+    const viewport = scrollingElement ?? documentElement;
+    let view = new DOMRect(0, 0, viewport.clientWidth, viewport.clientHeight);
+    for (let element = parentOf(label); element !== null && element !== body && element !== documentElement; element = parentOf(element)) {
+      const { overflowX, overflowY } = getComputedStyle(element);
+      const outer = element.getBoundingClientRect();
+      const inner = new DOMRect(outer.left + element.clientLeft, outer.top + element.clientTop, element.clientWidth, element.clientHeight);
+      if (overflowX !== 'visible') view = overlap(view, new DOMRect(inner.x, view.y, inner.width, view.height));
+      if (overflowY !== 'visible') view = overlap(view, new DOMRect(view.x, inner.y, view.width, inner.height));
+    }
+    return view;
+  };
   let missed = false;
   for (const label of shown) {
     label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    const [x, y] = centre(label.getClientRects()[0] ?? label.getBoundingClientRect());
+    const view = reachable(label);
+    const part = [...label.getClientRects(), label.getBoundingClientRect()].map((rect) => overlap(rect, view)).find(hasBox);
+    if (part === undefined) {
+      missed = true;
+      continue;
+    }
+    const [x, y] = centre(part);
     const hit = topmost(x, y);
     if (hit === undefined) missed = true;
     else if (accepts(label, hit)) return standIn(label, x, y);
@@ -182,8 +211,7 @@ async function clickControl(
   const { signal, ...click } = options;
   const deadline = new Deadline(options.timeout);
   const remaining = (): number => Math.max(1, deadline.remaining());
-  let label: ElementHandle<HTMLLabelElement> | undefined;
-  let position: { x: number; y: number } | undefined;
+  let standIn: { label: ElementHandle<HTMLLabelElement>; position: { x: number; y: number } } | undefined;
   let firstRead = true;
   await pollCondition({
     deadline,
@@ -198,10 +226,11 @@ async function clickControl(
             ? await target.locator.evaluateHandle(pickStandIn, UNRENDERED, { timeout: remaining() })
             : await target.element.evaluateHandle(pickStandIn, UNRENDERED);
         try {
-          position = await handle.evaluate((standIn) => standIn?.position);
-          const picked = await handle.evaluateHandle((standIn) => standIn?.label);
-          label = picked.asElement() ?? undefined;
-          if (label === undefined) void picked.dispose().catch(() => undefined);
+          const position = await handle.evaluate((read) => read?.position);
+          const picked = await handle.evaluateHandle((read) => read?.label);
+          const label = picked.asElement() ?? undefined;
+          if (label === undefined || position === undefined) void picked.dispose().catch(() => undefined);
+          else standIn = { label, position };
         } finally {
           void handle.dispose().catch(() => undefined);
         }
@@ -217,14 +246,15 @@ async function clickControl(
       new EngineError('NOT_ACTIONABLE', `${verb} did not become actionable in time: ${UNRENDERED}`, { retryable: false }),
   });
   // The operation abandons this call when cancelled; a read still in flight then must not lead to a click.
-  if (label === undefined) {
+  if (standIn === undefined) {
     signal.throwIfAborted();
     await asActionable(target).click({ ...click, timeout: remaining() });
     return;
   }
+  const { label, position } = standIn;
   try {
     signal.throwIfAborted();
-    await label.click({ ...click, timeout: remaining(), ...(position === undefined ? {} : { position }) });
+    await label.click({ ...click, timeout: remaining(), position });
   } finally {
     void label.dispose().catch(() => undefined);
   }
