@@ -9,7 +9,7 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { chromium, type Browser, type FrameLocator, type Page } from 'playwright-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { LocatorAction, SemanticNode } from '@e2e-dev/core/engine';
 import { classifyActionError, dispatchLocatorAction } from '../../src/actions.ts';
@@ -53,8 +53,8 @@ const KINDS = ['locator', 'element'] as const;
  * The control as the engine would hold it: a locator, or the element handle
  * an observed ref resolves to, made on first use from the walk's in-page array.
  */
-async function targetOf(kind: (typeof KINDS)[number], selector: string): Promise<ActionTarget> {
-  const locator = page.locator(selector);
+async function targetOf(kind: (typeof KINDS)[number], selector: string, scope: Page | FrameLocator = page): Promise<ActionTarget> {
+  const locator = scope.locator(selector);
   if (kind === 'locator') return { kind, locator };
   const walk = new ElementList(await locator.evaluateHandle((node) => [node]));
   return { kind, element: await walk.at(0) };
@@ -476,7 +476,7 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     ],
     [
       'a boxless checkbox through a label in a fixed dialog under a will-change wrapper with an overflow box',
-      `<div style="will-change:transform;overflow:hidden;width:200px;height:100px"><div style="position:fixed;left:20px;top:20px;width:300px">
+      `<div style="will-change:transform;overflow:hidden;width:200px;height:100px"><div style="position:fixed;left:20px;top:20px;width:500px">
         <input type="checkbox" style="display:none" id="c"><label for="c" style="display:block">Agree</label></div></div>`,
     ],
     [
@@ -511,10 +511,27 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
-  it('checks through a label while the page clock is paused, whose timers never fire', async () => {
+  it('checks through a label in a frame at a point the outer page does not clip', async () => {
+    await page.setContent(`<div style="overflow:clip;width:100px;height:60px"><iframe style="width:400px;height:60px;border:0"
+      srcdoc="<input type=checkbox style=display:none id=c><label for=c style='display:block;width:300px'>Agree</label>"></iframe></div>`);
+    const frame = page.frameLocator('iframe');
+    await frame.locator('label').waitFor();
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(kind, '#c', frame), action)).toBeUndefined();
+      expect(await frame.locator('#c').isChecked()).toBe(action.kind === 'check');
+    }
+  });
+
+  it('checks through a label at the viewport when no observer reports and the page clock is paused', async () => {
     await page.clock.install();
     await page.setContent('<input type="checkbox" style="display:none" id="c"><label for="c" style="display:block;height:2000px">Agree</label>');
     await page.clock.pauseAt(Date.now() + 60_000);
+    await page.evaluate(() => {
+      window.IntersectionObserver = class {
+        observe(): void {}
+        disconnect(): void {}
+      } as unknown as typeof IntersectionObserver;
+    });
     expect(await perform(await targetOf(kind, '#c'), { kind: 'check' })).toBeUndefined();
     expect(await page.isChecked('#c')).toBe(true);
   });

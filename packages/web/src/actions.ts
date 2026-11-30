@@ -117,10 +117,8 @@ interface StandIn {
  * through the label. The point is the control's centre when it falls inside
  * the label, else the centre of the part of the label's first line a click
  * can reach, as the browser clips it, and it is the point hit-tested here: a
- * label with a link or other control there is never chosen. The clip comes
- * from an `IntersectionObserver` on the next rendered frame; a hidden
- * document, or a frame that renders none within 100 ms, takes the viewport
- * instead. The wait uses the native timers Playwright's clock keeps. The
+ * label with a link or other control there is never chosen. A hidden document,
+ * or one that renders no frame within 100 ms, clips to the viewport only. The
  * choice reads the control and its labels only, past anything else on top (a
  * loading mask, a modal), which Playwright's checks on the label then wait
  * out or fail on. Throws `UNRENDERED` while the point hits none of them yet
@@ -165,13 +163,16 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
     return new DOMRect(left, top, Math.max(0, Math.min(a.right, b.right) - left), Math.max(0, Math.min(a.bottom, b.bottom) - top));
   };
   const reachable = (label: HTMLLabelElement): Promise<DOMRectReadOnly> => {
-    const page = label.ownerDocument;
-    const viewport = page.scrollingElement ?? page.documentElement;
+    const doc = label.ownerDocument;
+    const viewport = doc.scrollingElement ?? doc.documentElement;
     const whole = new DOMRect(0, 0, viewport.clientWidth, viewport.clientHeight);
-    if (page.visibilityState === 'hidden') return Promise.resolve(whole);
+    const view = doc.defaultView;
+    if (view === null || doc.visibilityState === 'hidden') return Promise.resolve(whole);
+    // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
+    const timers = (view as ClockHost).__pwClock?.builtins ?? view;
     return new Promise((resolve) => {
       let done = false;
-      const observer = new IntersectionObserver(([entry]) => finish(entry?.intersectionRect ?? whole), { root: page });
+      const observer = new view.IntersectionObserver((entries) => finish(entries.at(-1)?.intersectionRect ?? whole));
       const finish = (rect: DOMRectReadOnly): void => {
         if (done) return;
         done = true;
@@ -179,9 +180,7 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
         resolve(rect);
       };
       observer.observe(label);
-      const view = page.defaultView ?? window;
-      // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
-      const timers = (view as ClockHost).__pwClock?.builtins ?? view;
+      timers.requestAnimationFrame(() => {});
       timers.setTimeout(() => finish(whole), 100);
     });
   };
