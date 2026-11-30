@@ -134,7 +134,7 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
   const INTERACTIVE = 'a,button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"]';
   const hasBox = ({ width, height }: DOMRect): boolean => width > 0 && height > 0;
   const centre = ({ left, top, width, height }: DOMRect): [number, number] => [left + width / 2, top + height / 2];
-  const inside = (x: number, y: number, { left, top, right, bottom }: DOMRect): boolean => x >= left && x <= right && y >= top && y <= bottom;
+  const inside = (x: number, y: number, { left, top, right, bottom }: DOMRectReadOnly): boolean => x >= left && x <= right && y >= top && y <= bottom;
   const ours = (hit: Element): boolean => hit === node || labels.some((label) => label.contains(hit));
   const topmost = (x: number, y: number): Element | undefined => root.elementsFromPoint(x, y).find(ours);
   const accepts = (label: HTMLLabelElement, hit: Element): boolean => label.contains(hit) && !label.contains(hit.closest(INTERACTIVE));
@@ -144,20 +144,6 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
     const { borderLeftWidth, borderTopWidth } = getComputedStyle(label);
     return { label, position: { x: x - left - Number.parseInt(borderLeftWidth, 10), y: y - top - Number.parseInt(borderTopWidth, 10) } };
   };
-  node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  const box = node.getBoundingClientRect();
-  if (hasBox(box)) {
-    const [x, y] = centre(box);
-    const hits = root.elementsFromPoint(x, y);
-    const hit = hits.find(ours);
-    const label = hit === undefined ? undefined : labels.find((own) => own.contains(hit));
-    if (hit !== undefined && label !== undefined && inside(x, y, label.getBoundingClientRect())) {
-      return accepts(label, hit) ? standIn(label, x, y) : null;
-    }
-    if (hits.includes(node)) return null;
-  }
-  const shown = labels.filter((label) => hasBox(label.getBoundingClientRect()) && label.checkVisibility({ visibilityProperty: true }));
-  if (shown.length === 0) throw new Error(unrendered);
   const overlap = (a: DOMRectReadOnly, b: DOMRectReadOnly): DOMRect => {
     const [left, top] = [Math.max(a.left, b.left), Math.max(a.top, b.top)];
     return new DOMRect(left, top, Math.max(0, Math.min(a.right, b.right) - left), Math.max(0, Math.min(a.bottom, b.bottom) - top));
@@ -191,6 +177,22 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
       timers.setTimeout(() => finish(whole), 100);
     });
   };
+  node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const box = node.getBoundingClientRect();
+  if (hasBox(box)) {
+    const [x, y] = centre(box);
+    const hits = root.elementsFromPoint(x, y);
+    const hit = hits.find(ours);
+    const label = hit === undefined ? undefined : labels.find((own) => own.contains(hit));
+    if (hit !== undefined && label !== undefined && inside(x, y, label.getBoundingClientRect())) {
+      if (!accepts(label, hit)) return null;
+      if (window.top === window || inside(x, y, await reachable(label))) return standIn(label, x, y);
+    } else if (hits.includes(node)) {
+      return null;
+    }
+  }
+  const shown = labels.filter((label) => hasBox(label.getBoundingClientRect()) && label.checkVisibility({ visibilityProperty: true }));
+  if (shown.length === 0) throw new Error(unrendered);
   let missed = false;
   for (const label of shown) {
     label.scrollIntoView({ block: 'nearest', inline: 'nearest' });

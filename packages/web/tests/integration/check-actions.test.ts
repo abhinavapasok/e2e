@@ -511,9 +511,15 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
-  it('checks through a label in a frame at a point the outer page does not clip', async () => {
+  it.each([
+    ['a boxless checkbox', "<input type=checkbox style=display:none id=c><label for=c style='display:block;width:300px'>Agree</label>"],
+    [
+      'a clipped checkbox whose centre the outer page cuts',
+      "<label style='display:block;position:relative;width:300px'>Agree<input type=checkbox id=c style='position:absolute;left:250px;top:0;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)'></label>",
+    ],
+  ])('checks %s through a label in a frame at a point the outer page does not clip', async (_, frameMarkup) => {
     await page.setContent(`<div style="overflow:clip;width:100px;height:60px"><iframe style="width:400px;height:60px;border:0"
-      srcdoc="<input type=checkbox style=display:none id=c><label for=c style='display:block;width:300px'>Agree</label>"></iframe></div>`);
+      srcdoc="${frameMarkup}"></iframe></div>`);
     const frame = page.frameLocator('iframe');
     await frame.locator('label').waitFor();
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
