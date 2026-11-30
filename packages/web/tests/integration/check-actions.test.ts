@@ -528,6 +528,19 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
+  it('checks through a label in a scaled frame at the point it tested, past a link left of it', async () => {
+    await page.setContent(`<iframe style="width:400px;height:60px;border:0;transform:scale(2);transform-origin:0 0"
+      srcdoc="<input type=checkbox style=display:none id=c><label for=c style='display:block;position:relative;width:300px;height:40px'>Agree<a
+        href='#went' style='position:absolute;left:50px;top:0;width:50px;height:40px'></a></label>"></iframe>`);
+    const frame = page.frameLocator('iframe');
+    await frame.locator('label').waitFor();
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(kind, '#c', frame), action)).toBeUndefined();
+      expect(await frame.locator('#c').isChecked()).toBe(action.kind === 'check');
+      expect(page.frames()[1]?.url()).not.toContain('#went');
+    }
+  });
+
   it('checks through a label at the viewport when no observer reports and the page clock is paused', async () => {
     await page.clock.install();
     await page.setContent('<input type="checkbox" style="display:none" id="c"><label for="c" style="display:block;height:2000px">Agree</label>');

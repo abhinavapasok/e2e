@@ -101,10 +101,31 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
  */
 const UNRENDERED = 'the control and its labels are not visible';
 
-/** Where to click a stand-in label, relative to the top-left corner of its padding box, as Playwright reads `position`. */
+/**
+ * Where to click a stand-in label, in its frame's own pixels: `offset` from
+ * the top-left corner of the box its client rects span, `span` that box's
+ * size, and `border` its border widths as Playwright reads them.
+ */
 interface StandIn {
   label: HTMLLabelElement;
-  position: { x: number; y: number };
+  offset: { x: number; y: number };
+  span: { width: number; height: number };
+  border: { left: number; top: number };
+}
+
+/** A stand-in's placement, read out of the page apart from its label handle. */
+type Placement = Omit<StandIn, 'label'>;
+
+/**
+ * The `position` Playwright clicks a stand-in label at. Playwright adds it and
+ * the border to the label's box in the page, which a scaled ancestor frame
+ * stretches, so the offset is scaled from the frame's pixels to that box.
+ */
+async function positionOf(label: ElementHandle<HTMLLabelElement>, { offset, span, border }: Placement): Promise<{ x: number; y: number }> {
+  const drawn = await label.boundingBox();
+  const scaleX = drawn === null || span.width <= 0 ? 1 : drawn.width / span.width;
+  const scaleY = drawn === null || span.height <= 0 ? 1 : drawn.height / span.height;
+  return { x: offset.x * scaleX - border.left, y: offset.y * scaleY - border.top };
 }
 
 /**
@@ -141,8 +162,14 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
   const standIn = (label: HTMLLabelElement, x: number, y: number): StandIn => {
     const rects = [label.getBoundingClientRect(), ...label.getClientRects()];
     const [left, top] = [Math.min(...rects.map((rect) => rect.left)), Math.min(...rects.map((rect) => rect.top))];
+    const [right, bottom] = [Math.max(...rects.map((rect) => rect.right)), Math.max(...rects.map((rect) => rect.bottom))];
     const { borderLeftWidth, borderTopWidth } = getComputedStyle(label);
-    return { label, position: { x: x - left - Number.parseInt(borderLeftWidth, 10), y: y - top - Number.parseInt(borderTopWidth, 10) } };
+    return {
+      label,
+      offset: { x: x - left, y: y - top },
+      span: { width: right - left, height: bottom - top },
+      border: { left: Number.parseInt(borderLeftWidth, 10), top: Number.parseInt(borderTopWidth, 10) },
+    };
   };
   const overlap = (a: DOMRectReadOnly, b: DOMRectReadOnly): DOMRect => {
     const [left, top] = [Math.max(a.left, b.left), Math.max(a.top, b.top)];
@@ -224,7 +251,7 @@ async function clickControl(
   const { signal, ...click } = options;
   const deadline = new Deadline(options.timeout);
   const remaining = (): number => Math.max(1, deadline.remaining());
-  let standIn: { label: ElementHandle<HTMLLabelElement>; position: StandIn['position'] } | undefined;
+  let standIn: { label: ElementHandle<HTMLLabelElement>; placement: Placement } | undefined;
   let firstRead = true;
   await pollCondition({
     deadline,
@@ -239,11 +266,11 @@ async function clickControl(
             ? await target.locator.evaluateHandle(pickStandIn, UNRENDERED, { timeout: remaining() })
             : await target.element.evaluateHandle(pickStandIn, UNRENDERED);
         try {
-          const position = await handle.evaluate((read) => read?.position);
+          const placement = await handle.evaluate((read) => (read === null ? undefined : { offset: read.offset, span: read.span, border: read.border }));
           const picked = await handle.evaluateHandle((read) => read?.label);
           const label = picked.asElement() ?? undefined;
-          if (label === undefined || position === undefined) void picked.dispose().catch(() => undefined);
-          else standIn = { label, position };
+          if (label === undefined || placement === undefined) void picked.dispose().catch(() => undefined);
+          else standIn = { label, placement };
         } finally {
           void handle.dispose().catch(() => undefined);
         }
@@ -264,8 +291,9 @@ async function clickControl(
     await asActionable(target).click({ ...click, timeout: remaining() });
     return;
   }
-  const { label, position } = standIn;
+  const { label, placement } = standIn;
   try {
+    const position = await positionOf(label, placement);
     signal.throwIfAborted();
     await label.click({ ...click, timeout: remaining(), position });
   } finally {
