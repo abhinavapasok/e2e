@@ -162,10 +162,17 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
     const [left, top] = [Math.max(a.left, b.left), Math.max(a.top, b.top)];
     return new DOMRect(left, top, Math.max(0, Math.min(a.right, b.right) - left), Math.max(0, Math.min(a.bottom, b.bottom) - top));
   };
+  const viewportOf = ({ ownerDocument: doc }: HTMLLabelElement): DOMRect => {
+    const viewport = doc.scrollingElement ?? doc.documentElement;
+    return new DOMRect(0, 0, viewport.clientWidth, viewport.clientHeight);
+  };
+  const pointIn = (label: HTMLLabelElement, view: DOMRectReadOnly): [number, number] | undefined => {
+    const part = [...label.getClientRects(), label.getBoundingClientRect()].map((rect) => overlap(rect, view)).find(hasBox);
+    return part === undefined ? undefined : centre(part);
+  };
   const reachable = (label: HTMLLabelElement): Promise<DOMRectReadOnly> => {
     const doc = label.ownerDocument;
-    const viewport = doc.scrollingElement ?? doc.documentElement;
-    const whole = new DOMRect(0, 0, viewport.clientWidth, viewport.clientHeight);
+    const whole = viewportOf(label);
     const view = doc.defaultView;
     if (view === null || doc.visibilityState === 'hidden') return Promise.resolve(whole);
     // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
@@ -187,16 +194,14 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
   let missed = false;
   for (const label of shown) {
     label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    const view = await reachable(label);
-    const part = [...label.getClientRects(), label.getBoundingClientRect()].map((rect) => overlap(rect, view)).find(hasBox);
-    if (part === undefined) {
-      missed = true;
-      continue;
+    let point = window.top === window ? pointIn(label, viewportOf(label)) : undefined;
+    let hit = point === undefined ? undefined : topmost(...point);
+    if (hit === undefined) {
+      point = pointIn(label, await reachable(label));
+      hit = point === undefined ? undefined : topmost(...point);
     }
-    const [x, y] = centre(part);
-    const hit = topmost(x, y);
-    if (hit === undefined) missed = true;
-    else if (accepts(label, hit)) return standIn(label, x, y);
+    if (point === undefined || hit === undefined) missed = true;
+    else if (accepts(label, hit)) return standIn(label, ...point);
   }
   if (missed) throw new Error(unrendered);
   return null;
