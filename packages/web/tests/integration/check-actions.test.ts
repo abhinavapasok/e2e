@@ -450,6 +450,11 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
         style="position:fixed;left:300px;top:200px">Agree</label></div>`,
     ],
     [
+      "a boxless checkbox through a fixed label outside a size-contained parent's overflow box",
+      `<div style="overflow:hidden;contain:size;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label
+        for="c" style="position:fixed;left:300px;top:200px">Agree</label></div>`,
+    ],
+    [
       "a boxless checkbox through an absolute label outside a static parent's overflow box",
       `<div style="overflow:auto;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label for="c"
         style="position:absolute;left:300px;top:200px">Agree</label></div>`,

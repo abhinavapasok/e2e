@@ -141,7 +141,7 @@ function pickStandIn(node: Element, unrendered: string): StandIn | null {
     const rects = [label.getBoundingClientRect(), ...label.getClientRects()];
     const [left, top] = [Math.min(...rects.map((rect) => rect.left)), Math.min(...rects.map((rect) => rect.top))];
     const { borderLeftWidth, borderTopWidth } = getComputedStyle(label);
-    return { label, position: { x: x - left - Number.parseFloat(borderLeftWidth), y: y - top - Number.parseFloat(borderTopWidth) } };
+    return { label, position: { x: x - left - Number.parseInt(borderLeftWidth, 10), y: y - top - Number.parseInt(borderTopWidth, 10) } };
   };
   node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   const box = node.getBoundingClientRect();
@@ -167,7 +167,8 @@ function pickStandIn(node: Element, unrendered: string): StandIn | null {
     return parent ?? (owner instanceof ShadowRoot ? owner.host : null);
   };
   const holdsFixed = (style: CSSStyleDeclaration): boolean =>
-    [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter, style.contain].some((value) => value !== 'none')
+    [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter].some((value) => value !== 'none')
+    || /\b(layout|paint|strict|content)\b/.test(style.contain)
     || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
   const ratio = (drawn: number, laid: number): number => (laid > 0 ? drawn / laid : 1);
   const reachable = (label: HTMLLabelElement): DOMRect => {
