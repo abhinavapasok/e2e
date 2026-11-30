@@ -464,12 +464,59 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
       `<div style="transform:scale(2);transform-origin:0 0"><div style="overflow:hidden;width:200px"><input type="checkbox"
         style="display:none" id="c"><label for="c" style="display:inline-block;margin-left:130px">Agree</label></div></div>`,
     ],
+    [
+      "a boxless checkbox through a fixed label a will-change parent's overflow box clips",
+      `<div style="will-change:transform;overflow:hidden;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label
+        for="c" style="position:fixed;display:block;left:50px;top:0;width:300px">Agree</label></div>`,
+    ],
+    [
+      "a boxless checkbox through a fixed label a backdrop-filter parent's overflow box clips",
+      `<div style="backdrop-filter:blur(1px);overflow:hidden;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label
+        for="c" style="position:fixed;display:block;left:50px;top:0;width:300px">Agree</label></div>`,
+    ],
+    [
+      'a boxless checkbox through a label in a fixed dialog under a will-change wrapper with an overflow box',
+      `<div style="will-change:transform;overflow:hidden;width:200px;height:100px"><div style="position:fixed;left:20px;top:20px;width:300px">
+        <input type="checkbox" style="display:none" id="c"><label for="c" style="display:block">Agree</label></div></div>`,
+    ],
+    [
+      'a boxless checkbox through a label a paint-contained parent clips',
+      `<div style="contain:paint;width:100px;height:40px"><input type="checkbox" style="display:none" id="c"><label for="c"
+        style="display:block;margin-left:60px;width:300px">Agree</label></div>`,
+    ],
   ])('checks and taps %s, at a point a click can reach', async (_, markup) => {
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
       await page.setContent(markup);
       expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
       expect(await page.isChecked('#c')).toBe(true);
     }
+  });
+
+  it.each([
+    ['inside a label that wraps it', '<label><input type="checkbox" id="c" style="width:20px;height:20px;pointer-events:none">Agree</label>'],
+    ['with a separate label', '<input type="checkbox" id="c" style="width:20px;height:20px;pointer-events:none"><label for="c">Agree</label>'],
+  ])('checks and taps a full-size checkbox with pointer-events: none %s through the label', async (_, markup) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(markup);
+      expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  it('checks and taps a checkbox moved off screen inside its label through the label', async () => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent('<label><input type="checkbox" id="c" style="position:absolute;left:-9999px">Agree</label>');
+      expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  it('checks through a label while the page clock is paused, whose timers never fire', async () => {
+    await page.clock.install();
+    await page.setContent('<input type="checkbox" style="display:none" id="c"><label for="c" style="display:block;height:2000px">Agree</label>');
+    await page.clock.pauseAt(Date.now() + 60_000);
+    expect(await perform(await targetOf(kind, '#c'), { kind: 'check' })).toBeUndefined();
+    expect(await page.isChecked('#c')).toBe(true);
   });
 
   it('checks a visible one-pixel checkbox whose only label is hidden as itself', async () => {

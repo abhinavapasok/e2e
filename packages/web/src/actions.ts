@@ -20,6 +20,7 @@ import {
   targetPage,
   type ActionTarget,
 } from './support.ts';
+import type { ClockHost } from './clock.ts';
 import type { ConnectionBudget } from './operation-budget.ts';
 import { scrollToEdge } from './scroll-to.ts';
 
@@ -115,15 +116,17 @@ interface StandIn {
  * pointer events`, `element is not visible`) though a user's click reaches it
  * through the label. The point is the control's centre when it falls inside
  * the label, else the centre of the part of the label's first line a click
- * can reach, past the viewport and any box that clips it, and it is the point
- * hit-tested here: a label with a link or other control there is never
- * chosen. The choice reads the control and its labels only, past anything
- * else on top (a loading mask, a modal), which Playwright's checks on the
- * label then wait out or fail on. Throws `UNRENDERED` while the point hits
- * none of them yet (a dialog not open, or not taking pointer events), so the
- * read is retried.
+ * can reach, as the browser clips it, and it is the point hit-tested here: a
+ * label with a link or other control there is never chosen. The clip comes
+ * from an `IntersectionObserver` on the next rendered frame; a hidden
+ * document, or a frame that renders none within 100 ms, takes the viewport
+ * instead. The wait uses the native timers Playwright's clock keeps. The
+ * choice reads the control and its labels only, past anything else on top (a
+ * loading mask, a modal), which Playwright's checks on the label then wait
+ * out or fail on. Throws `UNRENDERED` while the point hits none of them yet
+ * (a dialog not open, or not taking pointer events), so the read is retried.
  */
-function pickStandIn(node: Element, unrendered: string): StandIn | null {
+async function pickStandIn(node: Element, unrendered: string): Promise<StandIn | null> {
   if (!(node instanceof HTMLInputElement) || (node.type !== 'checkbox' && node.type !== 'radio') || node.matches(':disabled')) {
     return null;
   }
@@ -157,47 +160,35 @@ function pickStandIn(node: Element, unrendered: string): StandIn | null {
   }
   const shown = labels.filter((label) => hasBox(label.getBoundingClientRect()) && label.checkVisibility({ visibilityProperty: true }));
   if (shown.length === 0) throw new Error(unrendered);
-  const overlap = (a: DOMRect, b: DOMRect): DOMRect => {
+  const overlap = (a: DOMRectReadOnly, b: DOMRectReadOnly): DOMRect => {
     const [left, top] = [Math.max(a.left, b.left), Math.max(a.top, b.top)];
     return new DOMRect(left, top, Math.max(0, Math.min(a.right, b.right) - left), Math.max(0, Math.min(a.bottom, b.bottom) - top));
   };
-  const parentOf = (element: Element): Element | null => {
-    const parent = element.assignedSlot ?? element.parentElement;
-    const owner = element.getRootNode();
-    return parent ?? (owner instanceof ShadowRoot ? owner.host : null);
-  };
-  const holdsFixed = (style: CSSStyleDeclaration): boolean =>
-    [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter].some((value) => value !== 'none')
-    || /\b(layout|paint|strict|content)\b/.test(style.contain)
-    || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
-  const ratio = (drawn: number, laid: number): number => (laid > 0 ? drawn / laid : 1);
-  const reachable = (label: HTMLLabelElement): DOMRect => {
-    const { body, documentElement, scrollingElement } = label.ownerDocument;
-    const viewport = scrollingElement ?? documentElement;
-    let view = new DOMRect(0, 0, viewport.clientWidth, viewport.clientHeight);
-    let { position } = getComputedStyle(label);
-    for (let element = parentOf(label); element !== null && element !== body && element !== documentElement; element = parentOf(element)) {
-      const style = getComputedStyle(element);
-      if (position === 'fixed' ? !holdsFixed(style) : position === 'absolute' && style.position === 'static' && !holdsFixed(style)) continue;
-      position = style.position;
-      const outer = element.getBoundingClientRect();
-      const [scaleX, scaleY] =
-        element instanceof HTMLElement ? [ratio(outer.width, element.offsetWidth), ratio(outer.height, element.offsetHeight)] : [1, 1];
-      const inner = new DOMRect(
-        outer.left + element.clientLeft * scaleX,
-        outer.top + element.clientTop * scaleY,
-        element.clientWidth * scaleX,
-        element.clientHeight * scaleY,
-      );
-      if (style.overflowX !== 'visible') view = overlap(view, new DOMRect(inner.x, view.y, inner.width, view.height));
-      if (style.overflowY !== 'visible') view = overlap(view, new DOMRect(view.x, inner.y, view.width, inner.height));
-    }
-    return view;
+  const reachable = (label: HTMLLabelElement): Promise<DOMRectReadOnly> => {
+    const page = label.ownerDocument;
+    const viewport = page.scrollingElement ?? page.documentElement;
+    const whole = new DOMRect(0, 0, viewport.clientWidth, viewport.clientHeight);
+    if (page.visibilityState === 'hidden') return Promise.resolve(whole);
+    return new Promise((resolve) => {
+      let done = false;
+      const observer = new IntersectionObserver(([entry]) => finish(entry?.intersectionRect ?? whole), { root: page });
+      const finish = (rect: DOMRectReadOnly): void => {
+        if (done) return;
+        done = true;
+        observer.disconnect();
+        resolve(rect);
+      };
+      observer.observe(label);
+      const view = page.defaultView ?? window;
+      // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
+      const timers = (view as ClockHost).__pwClock?.builtins ?? view;
+      timers.setTimeout(() => finish(whole), 100);
+    });
   };
   let missed = false;
   for (const label of shown) {
     label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    const view = reachable(label);
+    const view = await reachable(label);
     const part = [...label.getClientRects(), label.getBoundingClientRect()].map((rect) => overlap(rect, view)).find(hasBox);
     if (part === undefined) {
       missed = true;
