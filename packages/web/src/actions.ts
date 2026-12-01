@@ -165,9 +165,41 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
   const hasBox = ({ width, height }: DOMRect): boolean => width > 0 && height > 0;
   const centre = ({ left, top, width, height }: DOMRect): [number, number] => [left + width / 2, top + height / 2];
   const inside = (x: number, y: number, { left, top, right, bottom }: DOMRectReadOnly): boolean => x >= left && x <= right && y >= top && y <= bottom;
-  const ours = (hit: Element): boolean => hit === node || labels.some((label) => label.contains(hit));
+  // The parent a click's event path takes: a slotted node's slot, then up to a shadow root's host.
+  const up = (element: Element): Element | null => {
+    const parent = element.assignedSlot ?? element.parentElement;
+    if (parent !== null) return parent;
+    const elementRoot = element.getRootNode();
+    return elementRoot instanceof ShadowRoot ? elementRoot.host : null;
+  };
+  const holds = (label: HTMLLabelElement, element: Element): boolean => {
+    for (let at: Element | null = element; at !== null; at = up(at)) if (at === label) return true;
+    return false;
+  };
+  // Whether a click on `element` presses a link or other control in the label before it reaches the label.
+  const pressesInLabel = (label: HTMLLabelElement, element: Element): boolean => {
+    for (let at: Element | null = element; at !== null && at !== label; at = up(at)) if (at.matches(INTERACTIVE)) return true;
+    return false;
+  };
+  // The element a click at the point lands on. `elementsFromPoint` passes over a `display: contents`
+  // link to its label, and a shadow root's `elementFromPoint` over a slotted one in Firefox, so the
+  // read starts at the document and steps into open shadow roots.
+  const struck = (doc: Document, x: number, y: number): Element | null => {
+    let at = doc.elementFromPoint(x, y);
+    while (at?.shadowRoot) {
+      const inner = at.shadowRoot.elementFromPoint(x, y);
+      if (inner === null || inner === at) break;
+      at = inner;
+    }
+    return at;
+  };
+  const ours = (hit: Element): boolean => hit === node || labels.some((label) => holds(label, hit));
   const topmost = (x: number, y: number): Element | undefined => root.elementsFromPoint(x, y).find(ours);
-  const accepts = (label: HTMLLabelElement, hit: Element): boolean => label.contains(hit) && !label.contains(hit.closest(INTERACTIVE));
+  const accepts = (label: HTMLLabelElement, hit: Element, x: number, y: number): boolean => {
+    if (!holds(label, hit) || pressesInLabel(label, hit)) return false;
+    const landed = struck(label.ownerDocument, x, y);
+    return landed === null || !holds(label, landed) || !pressesInLabel(label, landed);
+  };
   const standIn = (label: HTMLLabelElement, x: number, y: number): StandIn => {
     const rects = [label.getBoundingClientRect(), ...label.getClientRects()];
     const [left, top] = [Math.min(...rects.map((rect) => rect.left)), Math.min(...rects.map((rect) => rect.top))];
@@ -211,15 +243,16 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
       timers.setTimeout(() => finish(whole), 100);
     });
   };
-  node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  // Instant, past a page's `scroll-behavior: smooth`, so the point below is not read mid-scroll.
+  node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   const box = node.getBoundingClientRect();
   if (hasBox(box)) {
     const [x, y] = centre(box);
     const hits = root.elementsFromPoint(x, y);
     const hit = hits.find(ours);
-    const label = hit === undefined ? undefined : labels.find((own) => own.contains(hit));
+    const label = hit === undefined ? undefined : labels.find((own) => holds(own, hit));
     if (hit !== undefined && label !== undefined && inside(x, y, label.getBoundingClientRect())) {
-      if (!accepts(label, hit)) return null;
+      if (!accepts(label, hit, x, y)) return null;
       if (window.top === window || inside(x, y, await reachable(label))) return standIn(label, x, y);
     } else if (hits.includes(node)) {
       return null;
@@ -229,7 +262,7 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
   if (shown.length === 0) throw new Error(unrendered);
   let missed = false;
   for (const label of shown) {
-    label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    label.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
     let point = window.top === window ? pointIn(label, viewportOf(label)) : undefined;
     let hit = point === undefined ? undefined : topmost(...point);
     if (hit === undefined) {
@@ -237,7 +270,7 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
       hit = point === undefined ? undefined : topmost(...point);
     }
     if (point === undefined || hit === undefined) missed = true;
-    else if (accepts(label, hit)) return standIn(label, ...point);
+    else if (accepts(label, hit, ...point)) return standIn(label, ...point);
   }
   if (missed) throw new Error(unrendered);
   return null;

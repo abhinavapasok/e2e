@@ -375,6 +375,42 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
+  it('still refuses a Tailwind sr-only checkbox whose label has a display: contents link at its centre, and follows no link', async () => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <div id="dialog" style="pointer-events:none"><label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><a href="#went" style="display:contents">Terms</a></label></div>
+        <script>setTimeout(() => document.getElementById('dialog').style.pointerEvents = '', 300)</script>`);
+      expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS * 2)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  it('still refuses a Tailwind sr-only checkbox in a shadow-DOM label with a slotted link at its centre, and follows no link', async () => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<div id="host"><a href="#went">Terms</a></div>
+        <script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
+          '<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>' +
+          '<label style="display:inline-block;width:120px;text-align:center"><input type="checkbox" class="sr-only" id="c"><slot></slot></label>';</script>`);
+      expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  it('checks a hidden checkbox through a tall label below the fold of a smooth-scrolling page', async () => {
+    await page.setContent(`<style>html{scroll-behavior:smooth}</style><div style="height:1500px"></div>
+      <input type="checkbox" id="c" style="display:none"><label for="c" style="display:block;height:2000px">Agree</label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.evaluate(() => {
+        (document.getElementById('c') as HTMLInputElement).checked = false;
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      });
+      expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
   it('still refuses a Tailwind sr-only checkbox placed over a link in its own label, and follows no link', async () => {
     await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
       <label style="position:relative;display:inline-block;width:260px"><a href="#went">Terms</a> and the rest of the label text<input
