@@ -398,14 +398,14 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
-  it('still refuses a Tailwind sr-only checkbox in a closed shadow-DOM label with a display: contents link at its centre, and follows no link', async () => {
+  // A locator cannot reach into a closed root, so this runs once, on the element pass.
+  it.runIf(kind === 'element')('still refuses a Tailwind sr-only checkbox in a closed shadow-DOM label with a display: contents link at its centre, and follows no link', async () => {
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
       await page.setContent(`<div id="host"></div>
         <script>window.closedRoot = document.getElementById('host').attachShadow({ mode: 'closed' });
           window.closedRoot.innerHTML =
             '<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>' +
             '<label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><a href="#went" style="display:contents">Terms</a></label>';</script>`);
-      // A locator cannot reach into a closed root, so both kinds hold the control as an observed element.
       const walk = new ElementList(await page.evaluateHandle(() => [(window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c')!]));
       expect(await perform({ kind: 'element', element: await walk.at(0) }, action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
       expect(await page.evaluate(() => ((window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c') as HTMLInputElement).checked)).toBe(false);
