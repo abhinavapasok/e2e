@@ -183,11 +183,15 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
   };
   // The element a click at the point lands on. `elementsFromPoint` passes over a `display: contents`
   // link to its label, and a shadow root's `elementFromPoint` over a slotted one in Firefox, so the
-  // read starts at the document and steps into open shadow roots.
+  // read starts at the document and steps into shadow roots: open ones, and the closed ones that hold
+  // the control, which its own root and those above it reach.
+  const ownRoots: ShadowRoot[] = [];
+  for (let at: Node = root; at instanceof ShadowRoot; at = at.host.getRootNode()) ownRoots.push(at);
+  const shadowOf = (host: Element): ShadowRoot | null => host.shadowRoot ?? ownRoots.find((own) => own.host === host) ?? null;
   const struck = (doc: Document, x: number, y: number): Element | null => {
     let at = doc.elementFromPoint(x, y);
-    while (at?.shadowRoot) {
-      const inner = at.shadowRoot.elementFromPoint(x, y);
+    for (let within = at === null ? null : shadowOf(at); within !== null; within = at === null ? null : shadowOf(at)) {
+      const inner = within.elementFromPoint(x, y);
       if (inner === null || inner === at) break;
       at = inner;
     }
