@@ -386,6 +386,30 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
+  it('still refuses a Tailwind sr-only checkbox whose label has a display: contents link at its centre under a passing overlay, and follows no link', async () => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><a href="#went" style="display:contents">Terms</a></label>
+        <div id="mask" style="position:fixed;inset:0;background:rgba(0,0,0,.3)"></div>
+        <script>setTimeout(() => document.getElementById('mask').remove(), 250)</script>`);
+      expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS * 2)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  it('still refuses a Tailwind sr-only checkbox whose label has a link in the closed shadow root of another element at its centre, and follows no link', async () => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <script>if (!customElements.get('my-terms')) customElements.define('my-terms', class extends HTMLElement {
+          constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<a href="#went">Terms</a>'; } });</script>
+        <label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><my-terms></my-terms></label>`);
+      expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
   it('still refuses a Tailwind sr-only checkbox in a shadow-DOM label with a slotted link at its centre, and follows no link', async () => {
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
       await page.setContent(`<div id="host"><a href="#went">Terms</a></div>
@@ -610,18 +634,23 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     expect(page.url()).not.toContain('#went');
   });
 
-  it('checks through a label at the viewport when no observer reports and the page clock is paused', async () => {
+  // In a frame the pick always reads the observer, so this reaches its fallback timer.
+  it('checks through a label in a frame at the viewport when no observer reports and the page clock is paused', async () => {
     await page.clock.install();
-    await page.setContent('<input type="checkbox" style="display:none" id="c"><label for="c" style="display:block;height:2000px">Agree</label>');
+    await page.setContent(`<iframe style="width:400px;height:60px;border:0"
+      srcdoc="<input type=checkbox style=display:none id=c><label for=c style='display:block;width:300px'>Agree</label>"></iframe>`);
+    const frame = page.frameLocator('iframe');
+    await frame.locator('label').waitFor();
     await page.clock.pauseAt(Date.now() + 60_000);
-    await page.evaluate(() => {
-      window.IntersectionObserver = class {
+    await frame.locator('label').evaluate((label) => {
+      const view = label.ownerDocument.defaultView as Window & typeof globalThis;
+      view.IntersectionObserver = class {
         observe(): void {}
         disconnect(): void {}
       } as unknown as typeof IntersectionObserver;
     });
-    expect(await perform(await targetOf(kind, '#c'), { kind: 'check' })).toBeUndefined();
-    expect(await page.isChecked('#c')).toBe(true);
+    expect(await perform(await targetOf(kind, '#c', frame), { kind: 'check' })).toBeUndefined();
+    expect(await frame.locator('#c').isChecked()).toBe(true);
   });
 
   it('checks a visible one-pixel checkbox whose only label is hidden as itself', async () => {

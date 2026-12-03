@@ -106,21 +106,29 @@ const UNRENDERED = 'the control and its labels are not visible';
  * the top-left corner of the box its client rects span, and `border` its
  * border widths as Playwright reads them.
  */
-interface StandIn {
-  label: HTMLLabelElement;
+interface Placement {
   offset: { x: number; y: number };
   border: { left: number; top: number };
 }
 
-/** A stand-in's placement, read out of the page apart from its label handle. */
-type Placement = Omit<StandIn, 'label'>;
+/**
+ * Where `pickStandIn` records a label's placement: under a registry symbol,
+ * like the read selector's reads, so nothing a key listing shows. The pick
+ * then returns the label element alone, and a pick of none needs no further
+ * call to the page.
+ */
+const PLACEMENT_KEY = 'e2e.standIn.placement';
 
-/** Runs in the page: the size of the box a label's client rects span, as Playwright measures the label. */
-function spanOf(label: HTMLLabelElement): { width: number; height: number } {
+/**
+ * Runs in the page: the placement `pickStandIn` left on a label, and the size
+ * of the box its client rects span, as Playwright measures the label.
+ */
+function placedSpanOf(label: HTMLLabelElement, key: string): { placement: Placement | undefined; width: number; height: number } {
+  const placement: Placement | undefined = Reflect.get(label, Symbol.for(key));
   const rects = [label.getBoundingClientRect(), ...label.getClientRects()];
   const width = Math.max(...rects.map((rect) => rect.right)) - Math.min(...rects.map((rect) => rect.left));
   const height = Math.max(...rects.map((rect) => rect.bottom)) - Math.min(...rects.map((rect) => rect.top));
-  return { width, height };
+  return { placement, width, height };
 }
 
 /**
@@ -130,8 +138,10 @@ function spanOf(label: HTMLLabelElement): { width: number; height: number } {
  * boxes are read now, so a label that reflowed since it was picked is not
  * taken for a scaled one.
  */
-async function positionOf(label: ElementHandle<HTMLLabelElement>, { offset, border }: Placement): Promise<{ x: number; y: number }> {
-  const [drawn, span] = await Promise.all([label.boundingBox(), label.evaluate(spanOf)]);
+async function positionOf(label: ElementHandle<HTMLLabelElement>): Promise<{ x: number; y: number }> {
+  const [drawn, span] = await Promise.all([label.boundingBox(), label.evaluate(placedSpanOf, PLACEMENT_KEY)]);
+  if (span.placement === undefined) throw new Error('the stand-in label lost its placement');
+  const { offset, border } = span.placement;
   const scaleX = drawn === null || span.width <= 0 ? 1 : drawn.width / span.width;
   const scaleY = drawn === null || span.height <= 0 ? 1 : drawn.height / span.height;
   return { x: offset.x * scaleX - border.left, y: offset.y * scaleY - border.top };
@@ -139,22 +149,24 @@ async function positionOf(label: ElementHandle<HTMLLabelElement>, { offset, bord
 
 /**
  * Runs in the page. Returns the label to click in place of a checkbox or
- * radio that a click cannot reach at its own centre, and the point to click
- * it at, or null to click the control itself. Element Plus hides the native
- * input under its label's styled spans with `z-index: -1` or gives it no box,
- * and `sr-only` clips it, so Playwright refuses the input (`<span> intercepts
- * pointer events`, `element is not visible`) though a user's click reaches it
- * through the label. The point is the control's centre when it falls inside
+ * radio that a click cannot reach at its own centre, with the point to click
+ * it at recorded on the label under `PLACEMENT_KEY`, or null to click the
+ * control itself. Element Plus hides the native input under its label's
+ * styled spans with `z-index: -1` or gives it no box, and `sr-only` clips it,
+ * so Playwright refuses the input (`<span> intercepts pointer events`,
+ * `element is not visible`) though a user's click reaches it through the
+ * label. The point is the control's centre when it falls inside
  * the label, else the centre of the part of the label's first line a click
  * can reach, as the browser clips it, and it is the point hit-tested here: a
- * label with a link or other control there is never chosen. A hidden document,
+ * label with a link or other control there is never chosen, nor one where its
+ * layout puts one, which something on top now would hide. A hidden document,
  * or one that renders no frame within 100 ms, clips to the viewport only. The
  * choice reads the control and its labels only, past anything else on top (a
  * loading mask, a modal), which Playwright's checks on the label then wait
  * out or fail on. Throws `UNRENDERED` while the point hits none of them yet
  * (a dialog not open, or not taking pointer events), so the read is retried.
  */
-async function pickStandIn(node: Element, unrendered: string): Promise<StandIn | null> {
+async function pickStandIn(node: Element, { unrendered, placed }: { unrendered: string; placed: string }): Promise<HTMLLabelElement | null> {
   if (!(node instanceof HTMLInputElement) || (node.type !== 'checkbox' && node.type !== 'radio') || node.matches(':disabled')) {
     return null;
   }
@@ -199,20 +211,41 @@ async function pickStandIn(node: Element, unrendered: string): Promise<StandIn |
   };
   const ours = (hit: Element): boolean => hit === node || labels.some((label) => holds(label, hit));
   const topmost = (x: number, y: number): Element | undefined => root.elementsFromPoint(x, y).find(ours);
+  // Whether a link or other control in the label is laid out over the point. A loading mask on top
+  // now hides it from a hit test, but Playwright clicks the label once the mask goes and takes any
+  // part of it as the target. A `display: contents` one is measured by its contents, and a custom
+  // element whose root this cannot open counts, as a closed root may hold one.
+  const covered = (label: HTMLLabelElement, x: number, y: number): boolean => {
+    const range = label.ownerDocument.createRange();
+    const at = (element: Element): boolean => {
+      range.selectNodeContents(element);
+      return [...element.getClientRects(), ...range.getClientRects()].some((rect) => inside(x, y, rect));
+    };
+    const blocks = (element: Element): boolean => {
+      const shadow = shadowOf(element);
+      const opaque = shadow === null && element.localName.includes('-');
+      if (element !== node && (opaque || element.matches(INTERACTIVE)) && at(element)) return true;
+      const slotted = element instanceof HTMLSlotElement ? element.assignedElements({ flatten: true }) : [];
+      return [...(shadow?.children ?? []), ...slotted, ...element.children].some(blocks);
+    };
+    return [...label.children].some(blocks);
+  };
   const accepts = (label: HTMLLabelElement, hit: Element, x: number, y: number): boolean => {
-    if (!holds(label, hit) || pressesInLabel(label, hit)) return false;
+    if (!holds(label, hit) || pressesInLabel(label, hit) || covered(label, x, y)) return false;
     const landed = struck(label.ownerDocument, x, y);
     return landed === null || !holds(label, landed) || !pressesInLabel(label, landed);
   };
-  const standIn = (label: HTMLLabelElement, x: number, y: number): StandIn => {
+  const standIn = (label: HTMLLabelElement, x: number, y: number): HTMLLabelElement => {
     const rects = [label.getBoundingClientRect(), ...label.getClientRects()];
     const [left, top] = [Math.min(...rects.map((rect) => rect.left)), Math.min(...rects.map((rect) => rect.top))];
     const { borderLeftWidth, borderTopWidth } = getComputedStyle(label);
-    return {
-      label,
+    const placement: Placement = {
       offset: { x: x - left, y: y - top },
       border: { left: Number.parseInt(borderLeftWidth, 10), top: Number.parseInt(borderTopWidth, 10) },
     };
+    // Configurable, as a later pick of the same label records its own.
+    Object.defineProperty(label, Symbol.for(placed), { value: placement, enumerable: false, configurable: true, writable: false });
+    return label;
   };
   const overlap = (a: DOMRectReadOnly, b: DOMRectReadOnly): DOMRect => {
     const [left, top] = [Math.max(a.left, b.left), Math.max(a.top, b.top)];
@@ -295,7 +328,7 @@ async function clickControl(
   const { signal, ...click } = options;
   const deadline = new Deadline(options.timeout);
   const remaining = (): number => Math.max(1, deadline.remaining());
-  let standIn: { label: ElementHandle<HTMLLabelElement>; placement: Placement } | undefined;
+  let label: ElementHandle<HTMLLabelElement> | undefined;
   let firstRead = true;
   await pollCondition({
     deadline,
@@ -305,19 +338,14 @@ async function clickControl(
       const first = firstRead;
       firstRead = false;
       try {
+        const args = { unrendered: UNRENDERED, placed: PLACEMENT_KEY };
         const handle =
           target.kind === 'locator'
-            ? await target.locator.evaluateHandle(pickStandIn, UNRENDERED, { timeout: remaining() })
-            : await target.element.evaluateHandle(pickStandIn, UNRENDERED);
-        try {
-          const placement = await handle.evaluate((read) => (read === null ? undefined : { offset: read.offset, border: read.border }));
-          const picked = await handle.evaluateHandle((read) => read?.label);
-          const label = picked.asElement() ?? undefined;
-          if (label === undefined || placement === undefined) void picked.dispose().catch(() => undefined);
-          else standIn = { label, placement };
-        } finally {
-          void handle.dispose().catch(() => undefined);
-        }
+            ? await target.locator.evaluateHandle(pickStandIn, args, { timeout: remaining() })
+            : await target.element.evaluateHandle(pickStandIn, args);
+        const picked = handle.asElement() ?? undefined;
+        if (picked === undefined) void handle.dispose().catch(() => undefined);
+        else label = picked as ElementHandle<HTMLLabelElement>;
         return true;
       } catch (cause) {
         if (message(cause).includes(UNRENDERED)) return undefined;
@@ -330,14 +358,13 @@ async function clickControl(
       new EngineError('NOT_ACTIONABLE', `${verb} did not become actionable in time: ${UNRENDERED}`, { retryable: false }),
   });
   // The operation abandons this call when cancelled; a read still in flight then must not lead to a click.
-  if (standIn === undefined) {
+  if (label === undefined) {
     signal.throwIfAborted();
     await asActionable(target).click({ ...click, timeout: remaining() });
     return;
   }
-  const { label, placement } = standIn;
   try {
-    const position = await positionOf(label, placement);
+    const position = await positionOf(label);
     signal.throwIfAborted();
     await label.click({ ...click, timeout: remaining(), position });
   } finally {
