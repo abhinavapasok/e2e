@@ -22,6 +22,7 @@ import {
 } from './support.ts';
 import type { ClockHost } from './clock.ts';
 import type { ConnectionBudget } from './operation-budget.ts';
+import { CLOSED_SHADOW_ROOTS_KEY } from './closed-shadow.ts';
 import { scrollToEdge } from './scroll-to.ts';
 
 /** How long a long press holds the button when the action names no duration. */
@@ -166,7 +167,7 @@ async function positionOf(label: ElementHandle<HTMLLabelElement>): Promise<{ x: 
  * out or fail on. Throws `UNRENDERED` while the point hits none of them yet
  * (a dialog not open, or not taking pointer events), so the read is retried.
  */
-async function pickStandIn(node: Element, { unrendered, placed }: { unrendered: string; placed: string }): Promise<HTMLLabelElement | null> {
+async function pickStandIn(node: Element, { unrendered, placed, closedRoots }: { unrendered: string; placed: string; closedRoots: string }): Promise<HTMLLabelElement | null> {
   if (!(node instanceof HTMLInputElement) || (node.type !== 'checkbox' && node.type !== 'radio') || node.matches(':disabled')) {
     return null;
   }
@@ -195,11 +196,14 @@ async function pickStandIn(node: Element, { unrendered, placed }: { unrendered: 
   };
   // The element a click at the point lands on. `elementsFromPoint` passes over a `display: contents`
   // link to its label, and a shadow root's `elementFromPoint` over a slotted one in Firefox, so the
-  // read starts at the document and steps into shadow roots: open ones, and the closed ones that hold
-  // the control, which its own root and those above it reach.
+  // read starts at the document and steps into shadow roots: open ones, the closed ones the engine's
+  // init script recorded, and the closed ones that hold the control, which its own root and those
+  // above it reach.
+  const recorded: WeakMap<Element, ShadowRoot> | undefined = Reflect.get(globalThis, Symbol.for(closedRoots));
   const ownRoots: ShadowRoot[] = [];
   for (let at: Node = root; at instanceof ShadowRoot; at = at.host.getRootNode()) ownRoots.push(at);
-  const shadowOf = (host: Element): ShadowRoot | null => host.shadowRoot ?? ownRoots.find((own) => own.host === host) ?? null;
+  const shadowOf = (host: Element): ShadowRoot | null =>
+    host.shadowRoot ?? recorded?.get(host) ?? ownRoots.find((own) => own.host === host) ?? null;
   const struck = (doc: Document, x: number, y: number): Element | null => {
     let at = doc.elementFromPoint(x, y);
     for (let within = at === null ? null : shadowOf(at); within !== null; within = at === null ? null : shadowOf(at)) {
@@ -213,8 +217,9 @@ async function pickStandIn(node: Element, { unrendered, placed }: { unrendered: 
   const topmost = (x: number, y: number): Element | undefined => root.elementsFromPoint(x, y).find(ours);
   // Whether a link or other control in the label is laid out over the point. A loading mask on top
   // now hides it from a hit test, but Playwright clicks the label once the mask goes and takes any
-  // part of it as the target. A `display: contents` one is measured by its contents, and a custom
-  // element whose root this cannot open counts, as a closed root may hold one.
+  // part of it as the target. A `display: contents` one is measured by its contents. In a document
+  // without the closed-root record, a custom element with no open root counts, as a closed root
+  // there may hold one.
   const covered = (label: HTMLLabelElement, x: number, y: number): boolean => {
     const range = label.ownerDocument.createRange();
     const at = (element: Element): boolean => {
@@ -223,7 +228,7 @@ async function pickStandIn(node: Element, { unrendered, placed }: { unrendered: 
     };
     const blocks = (element: Element): boolean => {
       const shadow = shadowOf(element);
-      const opaque = shadow === null && element.localName.includes('-');
+      const opaque = recorded === undefined && shadow === null && element.localName.includes('-');
       if (element !== node && (opaque || element.matches(INTERACTIVE)) && at(element)) return true;
       const slotted = element instanceof HTMLSlotElement ? element.assignedElements({ flatten: true }) : [];
       return [...(shadow?.children ?? []), ...slotted, ...element.children].some(blocks);
@@ -338,7 +343,7 @@ async function clickControl(
       const first = firstRead;
       firstRead = false;
       try {
-        const args = { unrendered: UNRENDERED, placed: PLACEMENT_KEY };
+        const args = { unrendered: UNRENDERED, placed: PLACEMENT_KEY, closedRoots: CLOSED_SHADOW_ROOTS_KEY };
         const handle =
           target.kind === 'locator'
             ? await target.locator.evaluateHandle(pickStandIn, args, { timeout: remaining() })

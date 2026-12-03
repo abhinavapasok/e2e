@@ -13,6 +13,7 @@ import { chromium, type Browser, type FrameLocator, type Page } from 'playwright
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { LocatorAction, SemanticNode } from '@e2e-dev/core/engine';
 import { classifyActionError, dispatchLocatorAction } from '../../src/actions.ts';
+import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { ElementList } from '../../src/element-list.ts';
 import { captureDocument } from '../../src/observation.ts';
 import type { ActionTarget } from '../../src/support.ts';
@@ -58,6 +59,12 @@ async function targetOf(kind: (typeof KINDS)[number], selector: string, scope: P
   if (kind === 'locator') return { kind, locator };
   const walk = new ElementList(await locator.evaluateHandle((node) => [node]));
   return { kind, element: await walk.at(0) };
+}
+
+/** Records closed shadow roots as the engine's context does, from the next document on. */
+async function recordClosedRoots(): Promise<void> {
+  await page.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
+  await page.goto('about:blank');
 }
 
 /** A refusal waits out the whole deadline, so the cases that expect one take a short one. */
@@ -398,15 +405,30 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
-  it('still refuses a Tailwind sr-only checkbox whose label has a link in the closed shadow root of another element at its centre, and follows no link', async () => {
+  it.each([
+    ['without the closed-root record', false],
+    ['with the closed-root record', true],
+  ])('still refuses a Tailwind sr-only checkbox whose label has a link in the closed shadow root of another element at its centre, %s, and follows no link', async (_, record) => {
+    if (record) await recordClosedRoots();
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
       await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
         <script>if (!customElements.get('my-terms')) customElements.define('my-terms', class extends HTMLElement {
           constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<a href="#went">Terms</a>'; } });</script>
         <label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><my-terms></my-terms></label>`);
+      expect(await page.evaluate(() => Symbol.for('e2e.closedShadowRoots') in globalThis)).toBe(record);
       expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
       expect(await page.isChecked('#c')).toBe(false);
       expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  it('checks and taps a Tailwind sr-only checkbox through a label holding a light-DOM custom element at its centre', async () => {
+    await recordClosedRoots();
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><app-toggle><span>Agree</span></app-toggle></label>`);
+      expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
     }
   });
 
