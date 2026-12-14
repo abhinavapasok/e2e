@@ -121,6 +121,25 @@ interface Placement {
 const PLACEMENT_KEY = 'e2e.standIn.placement';
 
 /**
+ * What takes a click in place of the label around it: a link, another
+ * control, a widget a role makes one, or a frame. A label that matches is
+ * pressed itself rather than its control.
+ */
+const INTERACTIVE =
+  'a,button,input,select,textarea,summary,iframe,embed,object,[contenteditable],[role="button"],[role="link"],[role="checkbox"],' +
+  '[role="switch"],[role="radio"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="option"],[role="tab"],' +
+  '[role="combobox"],[role="slider"],[role="spinbutton"],[role="textbox"],[role="searchbox"]';
+
+/** Where `guardStandIn` keeps its listener and what it refused, under a registry symbol on the label like the placement. */
+const GUARD_KEY = 'e2e.standIn.guard';
+
+/** What `guardStandIn` leaves on a label: how to remove its listener, and the element a refused click reached. */
+interface Guard {
+  release: () => void;
+  refused?: string;
+}
+
+/**
  * Runs in the page: the placement `pickStandIn` left on a label, and the size
  * of the box its client rects span, as Playwright measures the label.
  */
@@ -159,22 +178,26 @@ async function positionOf(label: ElementHandle<HTMLLabelElement>): Promise<{ x: 
  * label. The point is the control's centre when it falls inside
  * the label, else the centre of the part of the label's first line a click
  * can reach, as the browser clips it, and it is the point hit-tested here: a
- * label with a link or other control there is never chosen, nor one where its
- * layout puts one, which something on top now would hide. A hidden document,
+ * label with a link or other control there is never chosen, nor one that is
+ * itself interactive, nor one whose hit there is a custom element with a
+ * shadow root no read reaches. What the click reaches later, once the page
+ * has changed, `guardStandIn` checks as it lands. A hidden document,
  * or one that renders no frame within 100 ms, clips to the viewport only. The
  * choice reads the control and its labels only, past anything else on top (a
  * loading mask, a modal), which Playwright's checks on the label then wait
  * out or fail on. Throws `UNRENDERED` while the point hits none of them yet
  * (a dialog not open, or not taking pointer events), so the read is retried.
  */
-async function pickStandIn(node: Element, { unrendered, placed, closedRoots }: { unrendered: string; placed: string; closedRoots: string }): Promise<HTMLLabelElement | null> {
+async function pickStandIn(
+  node: Element,
+  { unrendered, placed, closedRoots, interactive }: { unrendered: string; placed: string; closedRoots: string; interactive: string },
+): Promise<HTMLLabelElement | null> {
   if (!(node instanceof HTMLInputElement) || (node.type !== 'checkbox' && node.type !== 'radio') || node.matches(':disabled')) {
     return null;
   }
   const labels = [...(node.labels ?? [])];
   const root = node.getRootNode();
   if (labels.length === 0 || (!(root instanceof Document) && !(root instanceof ShadowRoot))) return null;
-  const INTERACTIVE = 'a,button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"]';
   const hasBox = ({ width, height }: DOMRect): boolean => width > 0 && height > 0;
   const centre = ({ left, top, width, height }: DOMRect): [number, number] => [left + width / 2, top + height / 2];
   const inside = (x: number, y: number, { left, top, right, bottom }: DOMRectReadOnly): boolean => x >= left && x <= right && y >= top && y <= bottom;
@@ -189,9 +212,12 @@ async function pickStandIn(node: Element, { unrendered, placed, closedRoots }: {
     for (let at: Element | null = element; at !== null; at = up(at)) if (at === label) return true;
     return false;
   };
-  // Whether a click on `element` presses a link or other control in the label before it reaches the label.
+  // Whether a click on `element` presses a link or other control in the label, or the label itself, in place of its control.
   const pressesInLabel = (label: HTMLLabelElement, element: Element): boolean => {
-    for (let at: Element | null = element; at !== null && at !== label; at = up(at)) if (at.matches(INTERACTIVE)) return true;
+    for (let at: Element | null = element; at !== null; at = up(at)) {
+      if (at.matches(interactive)) return true;
+      if (at === label) return false;
+    }
     return false;
   };
   // The element a click at the point lands on. `elementsFromPoint` passes over a `display: contents`
@@ -215,30 +241,18 @@ async function pickStandIn(node: Element, { unrendered, placed, closedRoots }: {
   };
   const ours = (hit: Element): boolean => hit === node || labels.some((label) => holds(label, hit));
   const topmost = (x: number, y: number): Element | undefined => root.elementsFromPoint(x, y).find(ours);
-  // Whether a link or other control in the label is laid out over the point. A loading mask on top
-  // now hides it from a hit test, but Playwright clicks the label once the mask goes and takes any
-  // part of it as the target. A `display: contents` one is measured by its contents. In a document
-  // without the closed-root record, a custom element with no open root counts, as a closed root
-  // there may hold one.
-  const covered = (label: HTMLLabelElement, x: number, y: number): boolean => {
-    const range = label.ownerDocument.createRange();
-    const at = (element: Element): boolean => {
-      range.selectNodeContents(element);
-      return [...element.getClientRects(), ...range.getClientRects()].some((rect) => inside(x, y, rect));
-    };
-    const blocks = (element: Element): boolean => {
-      const shadow = shadowOf(element);
-      const opaque = recorded === undefined && shadow === null && element.localName.includes('-');
-      if (element !== node && (opaque || element.matches(INTERACTIVE)) && at(element)) return true;
-      const slotted = element instanceof HTMLSlotElement ? element.assignedElements({ flatten: true }) : [];
-      return [...(shadow?.children ?? []), ...slotted, ...element.children].some(blocks);
-    };
-    return [...label.children].some(blocks);
+  // A custom element hit where none of its own light content is drawn draws a shadow root there that
+  // no read reaches, such as a declarative closed one, which the init script cannot record. It may hold a link.
+  const sealed = (element: Element, x: number, y: number): boolean => {
+    if (!element.localName.includes('-') || shadowOf(element) !== null) return false;
+    const range = element.ownerDocument.createRange();
+    range.selectNodeContents(element);
+    return ![...range.getClientRects()].some((rect) => inside(x, y, rect));
   };
   const accepts = (label: HTMLLabelElement, hit: Element, x: number, y: number): boolean => {
-    if (!holds(label, hit) || pressesInLabel(label, hit) || covered(label, x, y)) return false;
+    if (!holds(label, hit) || pressesInLabel(label, hit)) return false;
     const landed = struck(label.ownerDocument, x, y);
-    return landed === null || !holds(label, landed) || !pressesInLabel(label, landed);
+    return landed === null || !holds(label, landed) || !(pressesInLabel(label, landed) || sealed(landed, x, y));
   };
   const standIn = (label: HTMLLabelElement, x: number, y: number): HTMLLabelElement => {
     const rects = [label.getBoundingClientRect(), ...label.getClientRects()];
@@ -319,11 +333,74 @@ async function pickStandIn(node: Element, { unrendered, placed, closedRoots }: {
 }
 
 /**
+ * Runs in the page. Watches the click Playwright makes on a stand-in label
+ * and cancels it when it reaches a link or other control in the label, the
+ * label itself when that is interactive, or a custom element whose shadow
+ * root no read reaches, any of which would take the click in place of the
+ * label's control. The pick tested its point, but the page can change before
+ * the click lands (a mask that goes, a link shown on hover), and Playwright
+ * takes any part of the label as the target, so only the click itself shows
+ * what it reaches. The listener runs once, on the first trusted click in the
+ * label's window, and leaves what it refused on the label under `guard`.
+ */
+function guardStandIn(label: HTMLLabelElement, { guard, closedRoots, interactive }: { guard: string; closedRoots: string; interactive: string }): void {
+  const view = label.ownerDocument.defaultView;
+  if (view === null) return;
+  const recorded: WeakMap<Element, ShadowRoot> | undefined = Reflect.get(globalThis, Symbol.for(closedRoots));
+  const shadowOf = (host: Element): ShadowRoot | null => host.shadowRoot ?? recorded?.get(host) ?? null;
+  const up = (element: Element): Element | null => {
+    const parent = element.assignedSlot ?? element.parentElement;
+    if (parent !== null) return parent;
+    const elementRoot = element.getRootNode();
+    return elementRoot instanceof ShadowRoot ? elementRoot.host : null;
+  };
+  const inside = (x: number, y: number, { left, top, right, bottom }: DOMRectReadOnly): boolean => x >= left && x <= right && y >= top && y <= bottom;
+  const sealed = (element: Element, x: number, y: number): boolean => {
+    if (!element.localName.includes('-') || shadowOf(element) !== null) return false;
+    const range = element.ownerDocument.createRange();
+    range.selectNodeContents(element);
+    return ![...range.getClientRects()].some((rect) => inside(x, y, rect));
+  };
+  const listener = (event: MouseEvent): void => {
+    if (!event.isTrusted) return;
+    state.release();
+    const [target] = event.composedPath();
+    if (!(target instanceof Element) || !event.composedPath().includes(label)) return;
+    let hit: Element = target;
+    for (let within = shadowOf(hit); within !== null; within = shadowOf(hit)) {
+      const inner = within.elementFromPoint(event.clientX, event.clientY);
+      if (inner === null || inner === hit) break;
+      hit = inner;
+    }
+    let taker = sealed(hit, event.clientX, event.clientY) ? hit : undefined;
+    for (let at: Element | null = hit; taker === undefined && at !== null; at = at === label ? null : up(at)) {
+      if (at !== label.control && at.matches(interactive)) taker = at;
+    }
+    if (taker === undefined) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    state.refused = taker.localName;
+  };
+  const state: Guard = { release: () => view.removeEventListener('click', listener, true) };
+  view.addEventListener('click', listener, true);
+  Object.defineProperty(label, Symbol.for(guard), { value: state, enumerable: false, configurable: true, writable: false });
+}
+
+/** Runs in the page: removes the listener `guardStandIn` left on a label, and returns the element it refused a click on, if any. */
+function releaseStandIn(label: HTMLLabelElement, guard: string): string | null {
+  const state: Guard | undefined = Reflect.get(label, Symbol.for(guard));
+  if (state === undefined) return null;
+  state.release();
+  Reflect.deleteProperty(label, Symbol.for(guard));
+  return state.refused ?? null;
+}
+
+/**
  * Clicks a control with Playwright's actionability checks, through its own
  * label when `pickStandIn` names one. The checks then run on the label, so
- * anything else on top, such as a modal, still fails NOT_ACTIONABLE. The
- * choice is read again until the control or a label renders, within the
- * deadline.
+ * anything else on top, such as a modal, still fails NOT_ACTIONABLE, as does
+ * a click on the label that `guardStandIn` cancels. The choice is read again
+ * until the control or a label renders, within the deadline.
  */
 async function clickControl(
   target: ActionTarget,
@@ -343,7 +420,7 @@ async function clickControl(
       const first = firstRead;
       firstRead = false;
       try {
-        const args = { unrendered: UNRENDERED, placed: PLACEMENT_KEY, closedRoots: CLOSED_SHADOW_ROOTS_KEY };
+        const args = { unrendered: UNRENDERED, placed: PLACEMENT_KEY, closedRoots: CLOSED_SHADOW_ROOTS_KEY, interactive: INTERACTIVE };
         const handle =
           target.kind === 'locator'
             ? await target.locator.evaluateHandle(pickStandIn, args, { timeout: remaining() })
@@ -368,12 +445,20 @@ async function clickControl(
     await asActionable(target).click({ ...click, timeout: remaining() });
     return;
   }
+  let refused: string | null = null;
   try {
-    const position = await positionOf(label);
+    const guard = { guard: GUARD_KEY, closedRoots: CLOSED_SHADOW_ROOTS_KEY, interactive: INTERACTIVE };
+    const [position] = await Promise.all([positionOf(label), label.evaluate(guardStandIn, guard)]);
     signal.throwIfAborted();
     await label.click({ ...click, timeout: remaining(), position });
   } finally {
+    refused = await label.evaluate(releaseStandIn, GUARD_KEY).catch(() => null);
     void label.dispose().catch(() => undefined);
+  }
+  if (refused !== null) {
+    throw new EngineError('NOT_ACTIONABLE', `${verb} cancelled its click on the control's label, which reached <${refused}> in the label first`, {
+      retryable: false,
+    });
   }
 }
 

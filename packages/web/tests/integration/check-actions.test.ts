@@ -432,6 +432,69 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
+  it('still refuses a Tailwind sr-only checkbox whose label has a link in a declarative closed shadow root at its centre, and follows no link', async () => {
+    await recordClosedRoots();
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent('<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>');
+      await page.evaluate(() =>
+        document.body.setHTMLUnsafe(`<label style="display:inline-flex;justify-content:center;width:200px"><input type="checkbox" class="sr-only" id="c">
+          <x-terms><template shadowrootmode="closed"><a href="#went">Terms</a></template></x-terms></label>`),
+      );
+      expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  it.each([
+    ['a loading mask goes', `<style>a{display:none}</style><div id="mask" style="position:fixed;inset:0;background:rgba(0,0,0,.3)"></div>
+      <script>setTimeout(() => { document.getElementById('mask').remove(); document.querySelector('a').style.display = 'block'; }, 250)</script>`],
+    ['the pointer is on the label', '<style>label:not(:hover) a{display:none}</style>'],
+  ])('still refuses a hidden checkbox whose label shows a link at the point once %s, and follows no link', async (_, rest) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<input type="checkbox" id="c" style="display:none">
+        <label for="c" style="position:relative;display:inline-block;width:200px;height:40px">Agree<a href="#went" style="position:absolute;inset:0">Terms</a></label>${rest}`);
+      expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS * 2)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  it.each([
+    ['hidden by visibility', '<a href="#went" style="position:absolute;inset:0;visibility:hidden">Terms</a>'],
+    ['set to pointer-events: none', '<a href="#went" style="position:absolute;inset:0;pointer-events:none">Terms</a>'],
+    ['painted over by a span', '<a href="#went" style="position:absolute;inset:0">Terms</a><span style="position:absolute;inset:0;background:#fff">Agree</span>'],
+  ])('checks and taps a hidden checkbox through a label whose link at the point is %s', async (_, link) => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<input type="checkbox" id="c" style="display:none">
+        <label for="c" style="position:relative;display:inline-block;width:200px;height:40px">${link}</label>`);
+      expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  it('still refuses a hidden checkbox whose label is itself a button, and runs none of its handler', async () => {
+    await page.setContent(`<input type="checkbox" id="c" style="display:none">
+      <label for="c" role="button" style="display:inline-block;width:200px" onclick="location.hash = 'went'; event.preventDefault()">Agree</label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(page.url()).not.toContain('#went');
+    }
+  });
+
+  it('still refuses a Tailwind sr-only checkbox whose label holds another checkbox widget at its centre, and changes neither', async () => {
+    await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+      <input type="checkbox" class="sr-only" id="c"><label for="c" style="display:inline-block;width:200px;text-align:center"><span
+        role="checkbox" id="other" aria-checked="false" onclick="this.setAttribute('aria-checked', 'true')">Other</span></label>`);
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.isChecked('#c')).toBe(false);
+      expect(await page.getAttribute('#other', 'aria-checked')).toBe('false');
+    }
+  });
+
   it('still refuses a Tailwind sr-only checkbox in a shadow-DOM label with a slotted link at its centre, and follows no link', async () => {
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
       await page.setContent(`<div id="host"><a href="#went">Terms</a></div>
