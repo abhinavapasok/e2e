@@ -405,17 +405,13 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
-  it.each([
-    ['without the closed-root record', false],
-    ['with the closed-root record', true],
-  ])('still refuses a Tailwind sr-only checkbox whose label has a link in the closed shadow root of another element at its centre, %s, and follows no link', async (_, record) => {
-    if (record) await recordClosedRoots();
+  it('still refuses a Tailwind sr-only checkbox whose label has a link in the closed shadow root of another element at its centre, and follows no link', async () => {
+    await recordClosedRoots();
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
       await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
         <script>if (!customElements.get('my-terms')) customElements.define('my-terms', class extends HTMLElement {
           constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<a href="#went">Terms</a>'; } });</script>
         <label style="display:inline-block;width:140px;text-align:center"><input type="checkbox" class="sr-only" id="c"><my-terms></my-terms></label>`);
-      expect(await page.evaluate(() => Symbol.for('e2e.closedShadowRoots') in globalThis)).toBe(record);
       expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
       expect(await page.isChecked('#c')).toBe(false);
       expect(page.url()).not.toContain('#went');
@@ -432,16 +428,51 @@ describe.each(KINDS)('a control its own label covers, through the %s target', (k
     }
   });
 
-  it('still refuses a Tailwind sr-only checkbox whose label has a link in a declarative closed shadow root at its centre, and follows no link', async () => {
-    await recordClosedRoots();
+  it.each([
+    ['radio', 'radio'],
+    ['checkbox', 'checkbox'],
+  ])('checks and taps a hidden %s through an Element UI label that carries its role', async (_, type) => {
     for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
-      await page.setContent('<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>');
-      await page.evaluate(() =>
-        document.body.setHTMLUnsafe(`<label style="display:inline-flex;justify-content:center;width:200px"><input type="checkbox" class="sr-only" id="c">
-          <x-terms><template shadowrootmode="closed"><a href="#went">Terms</a></template></x-terms></label>`),
-      );
-      expect(await perform(await targetOf(kind, '#c'), action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
-      expect(await page.isChecked('#c')).toBe(false);
+      await page.setContent(`<label role="${type}" tabindex="0" style="display:inline-block;width:200px"><span><input type="${type}" id="c"
+        style="position:absolute;opacity:0;z-index:-1"></span><span>Pro</span></label>`);
+      expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  it('checks and taps a Tailwind sr-only checkbox through a label holding an empty light-DOM custom element at its centre', async () => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<style>.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+        <label style="display:inline-flex;justify-content:center;width:200px"><input type="checkbox" class="sr-only" id="c"><toggle-track
+          style="display:block;width:40px;height:20px;background:#ccc"></toggle-track></label>`);
+      expect(await perform(await targetOf(kind, '#c'), action)).toBeUndefined();
+      expect(await page.isChecked('#c')).toBe(true);
+    }
+  });
+
+  it('still refuses a hidden checkbox whose label shows a link once a loading mask goes, past a click elsewhere while it waits', async () => {
+    await page.setContent(`<style>a{display:none}</style><input type="checkbox" id="c" style="display:none">
+      <label for="c" style="position:relative;display:inline-block;width:200px;height:40px">Agree<a href="#went" style="position:absolute;inset:0">Terms</a></label>
+      <div id="mask" style="position:fixed;inset:0;background:rgba(0,0,0,.3)"></div>
+      <script>setTimeout(() => { document.getElementById('mask').remove(); document.querySelector('a').style.display = 'block'; }, 400)</script>`);
+    const refused = perform(await targetOf(kind, '#c'), { kind: 'tap' }, REFUSAL_TIMEOUT_MS * 2);
+    await page.waitForTimeout(150);
+    await page.mouse.click(400, 300);
+    expect(await refused).toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(await page.isChecked('#c')).toBe(false);
+    expect(page.url()).not.toContain('#went');
+  });
+
+  // A locator cannot reach into a closed root, so this runs once, on the element pass.
+  it.runIf(kind === 'element')('still refuses a hidden checkbox in a closed shadow-DOM label that shows a link while the pointer is on it, and follows no link', async () => {
+    for (const action of [{ kind: 'check' }, { kind: 'tap' }] as const) {
+      await page.setContent(`<div id="host"></div>
+        <script>window.closedRoot = document.getElementById('host').attachShadow({ mode: 'closed' });
+          window.closedRoot.innerHTML = '<style>label:not(:hover) a{display:none}</style><input type="checkbox" id="c" style="display:none">' +
+            '<label for="c" style="position:relative;display:inline-block;width:200px;height:40px">Agree<a href="#went" style="position:absolute;inset:0">Terms</a></label>';</script>`);
+      const walk = new ElementList(await page.evaluateHandle(() => [(window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c')!]));
+      expect(await perform({ kind: 'element', element: await walk.at(0) }, action, REFUSAL_TIMEOUT_MS)).toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await page.evaluate(() => ((window as unknown as { closedRoot: ShadowRoot }).closedRoot.getElementById('c') as HTMLInputElement).checked)).toBe(false);
       expect(page.url()).not.toContain('#went');
     }
   });
