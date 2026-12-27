@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TRACE_SCHEMA_VERSION } from '@e2e-dev/core/lib/cache/trace';
-import { withHint } from '@e2e-dev/core/lib/internal/errors';
+import { errorMessage, withHint } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { addDevDependencyCommand, detectPackageManager } from '../internal/package-manager.ts';
 import { didYouMean, suggest } from '@e2e-dev/core/lib/internal/suggest';
@@ -58,7 +58,7 @@ interface Manifest {
 
 export function explainModuleError(cause: unknown, importer: string): string {
   const built = bunBuildErrors(cause);
-  const message = built ?? (cause instanceof Error ? cause.message : String(cause));
+  const message = built ?? errorMessage(cause);
   const located = built === undefined ? `${message}${syntaxErrorLocation(cause, message)}` : message;
   return withHint(located, moduleErrorHint(message, cause, importer));
 }
