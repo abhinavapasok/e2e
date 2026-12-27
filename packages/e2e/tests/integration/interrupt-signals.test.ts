@@ -576,6 +576,29 @@ test('never collected', () => {});
     }), 60_000);
 
   it.each([
+    { when: 'as it loads', seed: 'process.exit(0);', exitCode: 2, error: /COLLECTION_ERROR[^]*failed to collect tests\/checkout\.e2e\.ts: process\.exit\(0\)/ },
+    { when: 'from a callback', seed: 'setImmediate(() => process.exit(0));\nawait new Promise(() => {});', exitCode: 3, error: /UNCAUGHT_ERROR[^]*process\.exit\(0\)[^]*❯ tests\/seed\.ts:\d+/ },
+    { when: 'after the last test', seed: "process.once('beforeExit', () => process.exit(0));", exitCode: 1, error: /ERROR: ada/ },
+  ])('a process.exit(0) in an imported file $when does not pass the run', ({ seed, exitCode, error }) =>
+    withRunningCli({
+      files: {
+        'e2e.config.ts': config(),
+        'tests/seed.ts': `import { appendFileSync } from 'node:fs';
+
+${LOG_HELPER}
+export const user = 'ada';
+log('seed');
+${seed}
+`,
+        'tests/checkout.e2e.ts': "import { test } from 'e2e'; import { user } from './seed.ts'; test('fails', () => { throw new Error(user); });",
+      },
+      until: 'seed',
+    }, async (run) => {
+      expect(await run.exit, run.output()).toBe(exitCode);
+      expect(run.output()).toMatch(error);
+    }), 60_000);
+
+  it.each([
     { cause: 'an uncaught error', trigger: "setImmediate(() => { throw new Error('the device callback failed'); });", exitCode: 3, output: /UNCAUGHT_ERROR[^]*the device callback failed/ },
     { cause: 'Ctrl-C', trigger: "process.kill(process.pid, 'SIGINT');", exitCode: 130, output: /interrupted/ },
   ])('$cause while an engine is preparing stops the services and waits for the release of what it prepares late', ({ trigger, exitCode, output }) =>

@@ -262,9 +262,10 @@ async function runToOutcome(
   command: Command,
   start: (signals: SignalLadder) => Promise<RunOutcome>,
 ): Promise<void> {
-  const { SignalLadder } = await import('./signals.ts');
+  const [{ SignalLadder }, { refuseProcessExit }] = await Promise.all([import('./signals.ts'), import('./process-exit.ts')]);
   const signals = new SignalLadder();
   const release = signals.arm();
+  const allowExit = refuseProcessExit(signals.interruptSignal);
   try {
     const outcome = await start(signals);
     process.exitCode = outcome.exitCode;
@@ -272,6 +273,7 @@ async function runToOutcome(
   } catch (cause) {
     reportFailure(telemetry, cause);
   } finally {
+    allowExit();
     release();
   }
 }
@@ -312,9 +314,10 @@ async function watchToOutcome(
   command: Command,
   start: (signals: SignalLadder, record: (outcome: RunOutcome) => Promise<RunOutcome>) => Promise<number>,
 ): Promise<void> {
-  const { SignalLadder } = await import('./signals.ts');
+  const [{ SignalLadder }, { refuseProcessExit }] = await Promise.all([import('./signals.ts'), import('./process-exit.ts')]);
   const signals = new SignalLadder();
   const release = signals.arm();
+  const allowExit = refuseProcessExit(signals.interruptSignal);
   try {
     process.exitCode = await start(signals, async (outcome) => {
       await recordOutcome(telemetry, command, outcome);
@@ -324,6 +327,7 @@ async function watchToOutcome(
   } catch (cause) {
     reportFailure(telemetry, cause);
   } finally {
+    allowExit();
     release();
   }
 }
