@@ -579,6 +579,7 @@ test('never collected', () => {});
     { when: 'as it loads', seed: 'process.exit(0);', exitCode: 2, error: /COLLECTION_ERROR[^]*failed to collect tests\/checkout\.e2e\.ts: process\.exit\(0\)/ },
     { when: 'from a callback', seed: 'setImmediate(() => process.exit(0));\nawait new Promise(() => {});', exitCode: 3, error: /UNCAUGHT_ERROR[^]*process\.exit\(0\)[^]*❯ tests\/seed\.ts:\d+/ },
     { when: 'after the last test', seed: "process.once('beforeExit', () => process.exit(0));", exitCode: 1, error: /ERROR: ada/ },
+    { when: 'on Ctrl-C', seed: "process.once('SIGINT', () => process.exit(0));\nsetImmediate(() => process.kill(process.pid, 'SIGINT'));\nawait new Promise((resolve) => setTimeout(resolve, 500));", exitCode: 130, error: /interrupted/ },
   ])('a process.exit(0) in an imported file $when does not pass the run', ({ seed, exitCode, error }) =>
     withRunningCli({
       files: {
@@ -596,6 +597,25 @@ ${seed}
     }, async (run) => {
       expect(await run.exit, run.output()).toBe(exitCode);
       expect(run.output()).toMatch(error);
+    }), 60_000);
+
+  it('a process.exit(1) after a passing run still fails it', () =>
+    withRunningCli({
+      files: {
+        'e2e.config.ts': config(),
+        'tests/checkout.e2e.ts': `import { appendFileSync } from 'node:fs';
+import { test } from 'e2e';
+
+${LOG_HELPER}
+process.once('beforeExit', () => process.exit(1));
+log('seed');
+test('passes', () => {});
+`,
+      },
+      until: 'seed',
+    }, async (run) => {
+      expect(await run.exit, run.output()).toBe(1);
+      expect(run.output()).toMatch(/1 passed/);
     }), 60_000);
 
   it.each([
