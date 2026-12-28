@@ -16,7 +16,7 @@ export function errorMessage(cause: unknown): string {
     const message: unknown = cause instanceof Error ? cause.message : cause;
     const text = String(message);
     if (typeof message !== 'object' || !text.includes('[object Object]')) return text;
-    return inspect(message, { compact: true, breakLength: Infinity, maxStringLength: Infinity });
+    return inspect(message, { depth: 8, compact: true, breakLength: Infinity, maxArrayLength: 50, maxStringLength: Infinity });
   } catch {
     return 'a value that cannot be shown as text';
   }

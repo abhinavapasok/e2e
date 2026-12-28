@@ -102,6 +102,7 @@ describe('classifyError', () => {
     expect(classifyError(rejected).message).toBe(shown);
     expect(classifyError([rejected]).message).toBe(`[ ${shown} ]`);
     expect(classifyError(new Error('seeding failed', { cause: rejected })).message).toBe(`seeding failed: ${shown}`);
+    expect(classifyError({ response: { data: { error: { code: '23505' } } } }).message).toBe("{ response: { data: { error: { code: '23505' } } } }");
     expect(classifyError(new URL('https://example.com/seed')).message).toBe('https://example.com/seed');
   });
 
